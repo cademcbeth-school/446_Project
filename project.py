@@ -1,4 +1,5 @@
 import numpy as np
+import heapq
 from collections import deque
 
 """INITIAL DEFINITIONS"""
@@ -38,6 +39,16 @@ def uniform_distribution(rng, min, max):
     "Dist. for Node 7"
     return rng.uniform(min, max)
 
+def build_nodes():
+    node1 = Node("Ingress",    3, lognormal_distribution,   {"mean": 4.0, "sd": 1.2})
+    node2 = Node("DPI",        2, exponential_distribution, {"rate": 0.5})
+    node3 = Node("LoadBal",    4, triangular_distribution,  {"min": 1.0, "mode": 2.0, "max": 4.0}, size=15)
+    node4 = Node("ClusterA",   5, weibull_distribution,     {"alpha": 1.5, "beta": 6.0})
+    node5 = Node("ClusterB",   3, erlang_distribution,      {"k": 3, "mean": 8.0})
+    node6 = Node("Quarantine", 1, gamma_distribution,       {"alpha": 2.0, "beta": 5.0})
+    node7 = Node("Database",   4, uniform_distribution,     {"min": 2.0, "max": 5.0})
+    return [node1, node2, node3, node4, node5, node6, node7]
+
 class Node:
     """Define a class called Node"""
     def __init__(self, name, servers, distribution, params, size=float('inf')):
@@ -65,6 +76,25 @@ class Node:
         return self.distribution(rng, **self.params)
     
 class Packet:
-    """Definie a class called"""
-    
-    
+    """Define a class called Packet"""
+    def __init__(self, id, t_created):
+        self.id = id
+        self.t_created = t_created
+        self.t_node_arrival = 0.0
+
+class Simulation:
+    """Define a class called Simulation"""
+    def __init__(self, nodes, rng):
+        self.nodes = nodes
+        self.rng = rng
+
+        # Initialize simulation clock.
+        self.sim_time = 0.0
+        # We use a heap for the FEL: makes earliest event easy / consistent to obtain
+        self.heap = []
+        self.event_count = 0
+
+    def schedule(self, time, event_type, node, packet):
+        self.event_count += 1
+        heapq.heappush(self.heap, (time, self.event_count, event_type, node, packet))
+
