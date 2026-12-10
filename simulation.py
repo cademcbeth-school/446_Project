@@ -6,9 +6,6 @@ from collections import deque
 
 """INITIAL DEFINITIONS"""
 
-"Create our random number generator"
-rng = np.random.default_rng(42)
-
 # Build nodes for run
 
 # Run sim
@@ -79,6 +76,12 @@ class Node:
         self.total_of_delays = 0.0
         self.area_q = 0.0
         self.area_busy = 0.0
+
+
+        self.area_system = 0.0         # time-integral of number in node
+        self.num_arrivals = 0
+        self.num_departures = 0
+        self.total_time_in_node = 0.0  # sum of (leave time - enter time)
     
     def service_time(self, rng):
         "Uses distribution functions to calculate service time"
@@ -94,7 +97,7 @@ class Packet:
 
 class Simulation:
     """Define a class called Simulation"""
-    def __init__(self, nodes, rng, warmup, measure_time, const_rate=0.5):
+    def __init__(self, nodes, rng, warmup, measure_time):
         self.nodes = nodes
         self.rng = rng
         self.warmup = warmup                # ms of warm-up to discard
@@ -122,9 +125,6 @@ class Simulation:
     def schedule(self, time, event_type, node, packet):
         self.event_count += 1
         heapq.heappush(self.heap, (time, self.event_count, event_type, node, packet))
-
-    # ---------- event list ----------
-#    def schedule(self, time, event_type, node, packet): ...
 
     # ---------- main loop ----------
     def run(self):
@@ -159,6 +159,11 @@ class Simulation:
         self.schedule(self.next_arrival_time(), "ARRIVAL", self.nodes[0], None)
         self.enter(self.nodes[0], packet)
 
+    def depart(self, node, packet):
+        """Helper for counting departures"""
+        node.num_departures += 1
+        node.total_time_in_node += self.sim_time - packet.t_node_arrival
+
     def complete(self, node, packet):
         dest = self.route(node, packet)
 
@@ -179,6 +184,7 @@ class Simulation:
             self.start_service(node, nxt, self.sim_time - nxt.t_node_arrival)
 
         # Send the finished packet onward
+        self.depart(node, packet)
         if dest is None:
             self.sink(packet)
         else:
@@ -190,6 +196,7 @@ class Simulation:
 
     # ---------- packet movement ----------
     def enter(self, node, packet):
+        node.num_arrivals += 1
         packet.t_node_arrival = self.sim_time
         if node.busy < node.servers:
             self.start_service(node, packet, 0.0)
@@ -251,6 +258,7 @@ class Simulation:
         node2 = self.nodes[1]
         while node2.blocked and self.node3_has_space():
             packet = node2.blocked.popleft()
+            self.depart(node2, packet)
             node2.busy -= 1                        # the held server is released
             self.enter(self.nodes[2], packet)      # packet finally enters Node 3
             if node2.queue:                        # freed server takes the next waiting packet
@@ -280,6 +288,7 @@ class Simulation:
             for node in self.nodes:
                 node.area_q += len(node.queue) * dt
                 node.area_busy += node.busy * dt
+                node.area_system += (len(node.queue) + node.busy) * dt
 
     def reset_stats(self):
         """Zero all statistical counters at t = warmup while keeping live state intact."""
@@ -288,12 +297,57 @@ class Simulation:
             node.total_of_delays = 0.0
             node.area_q = 0.0
             node.area_busy = 0.0
+            node.area_system = 0.0
+            node.num_arrivals = 0
+            node.num_departures = 0
+            node.total_time_in_node = 0.0
         self.num_completed = 0
         self.latencies = []
         self.transfer_attempts = 0
         self.blocked_attempts = 0
  
-    def get_results(self): ...                  # returns the dict we agreed on
+    def get_results(self):                  # returns the dict we agreed on
+        T = self.measure_time
+
+        util, L, lam, W, lam_W = [], [], [], [], []
+
+        for n in self.nodes:
+            util.append(n.area_busy / (n.servers * T))
+            L.append(n.area_system / T)
+            lam.append(n.num_arrivals / T)
+
+            if n.num_departures > 0:
+                w = n.total_time_in_node / n.num_departures
+            else:
+                w = 0.0
+            W.append(w)
+
+            lam_W.append(n.num_arrivals / T * w)
+
+        return {
+            # 1. Throughput (packets/ms)
+            "throughput": self.num_completed / T,
+
+            # 2. End-to-end latency (ms)
+            "mean_latency": np.mean(self.latencies),
+            "p99_latency":  np.percentile(self.latencies, 99),
+            "latencies":    self.latencies,                        # keep the raw list too
+
+            # 3. Utilization
+            "node_util": util,                                     # list of 7
+            "avg_util":  np.mean(util),
+
+            # 4. Node 3 congestion
+            "lq_node3": self.nodes[2].area_q / T,
+            "block_prob_node3": (self.blocked_attempts / self.transfer_attempts
+                                if self.transfer_attempts > 0 else 0.0),
+
+            # 5. Little's Law (lists of 7, one entry per node)
+            "little_L":    L,
+            "little_lam":  lam,
+            "little_W":    W,
+            "little_lamW": lam_W,
+        }
 
 def welch(n_reps=8, run_length=60_000, w=5):
     # run replications, collect one time series each
@@ -339,7 +393,16 @@ if __name__ == "__main__":
         rate = n.num_custs_delayed / sim.measure_time
         util = n.area_busy / (n.servers * sim.measure_time)
         wq = n.total_of_delays / n.num_custs_delayed if n.num_custs_delayed else 0.0
-        print(f"{n.name:<12} {rate:>15.4f} {0.5 * share:>10.4f} {util:>8.4f} {wq:>9.3f}")
+        print(f"{n.name:<12} {rate:>15.4f} {0.55 * share:>10.4f} {util:>8.4f} {wq:>9.3f}")
 
-    print(f"\nSink throughput:  {sim.num_completed / sim.measure_time:.4f} pkts/ms (expected 0.5000)")
+    print(f"\nSink throughput:  {sim.num_completed / sim.measure_time:.4f} pkts/ms (expected 0.5500)")
     print(f"Mean E2E latency: {np.mean(sim.latencies):.2f} ms | P99: {np.percentile(sim.latencies, 99):.2f} ms")
+
+    r = sim.get_results()
+
+    print(f"\n{'Node':<12} {'L':>10} {'lam*W':>10} {'% diff':>8}")
+    for i, n in enumerate(nodes):
+        L = r["little_L"][i]
+        lamW = r["little_lamW"][i]
+        diff = 100 * (L - lamW) / L if L > 0 else 0.0
+        print(f"{n.name:<12} {L:>10.4f} {lamW:>10.4f} {diff:>8.2f}")
