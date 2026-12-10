@@ -160,22 +160,33 @@ class Simulation:
         self.enter(self.nodes[0], packet)
 
     def complete(self, node, packet):
-        node.busy -= 1
         dest = self.route(node, packet)
 
-        # Step 4 (Node 3 blocking check) will drop in right here later.
+        # Node 2 -> Node 3 transfer: check for space BEFORE freeing the server
+        if dest is self.nodes[2]:
+            self.transfer_attempts += 1
+            if not self.node3_has_space():
+                self.blocked_attempts += 1
+                self.block(node, packet)     # server stays busy, packet is held
+                return                       # nothing else happens until unblock()
+
+        # Normal case: free the server
+        node.busy -= 1
 
         # Work-conserving pull from this node's own queue
         if node.queue:
             nxt = node.queue.popleft()
-            delay = self.sim_time - nxt.t_node_arrival
-            self.start_service(node, nxt, delay)
+            self.start_service(node, nxt, self.sim_time - nxt.t_node_arrival)
 
-        # Send finished packet to next node or Sink
+        # Send the finished packet onward
         if dest is None:
             self.sink(packet)
         else:
             self.enter(dest, packet)
+
+        # If Node 3 just finished a packet, a slot may have opened
+        if node is self.nodes[2]:
+            self.unblock()
 
     # ---------- packet movement ----------
     def enter(self, node, packet):
@@ -214,8 +225,19 @@ class Simulation:
         raise ValueError(f"Unknown node: {node.name}")
 
     def sink(self, packet):
+        latency = self.sim_time - packet.t_created
         self.num_completed += 1
-        self.latencies.append(self.sim_time - packet.t_created)
+        self.latencies.append(latency)
+
+        w = int(self.sim_time // self.window_size)
+        self.window_sums[w] = self.window_sums.get(w, 0.0) + latency
+        self.window_counts[w] = self.window_counts.get(w, 0) + 1
+
+    def get_time_series(self):
+        """Mean latency per window, in window order."""
+        n = max(self.window_counts) + 1
+        return [self.window_sums[w] / self.window_counts[w] if w in self.window_counts else np.nan
+                for w in range(n)]
 
     # ---------- blocking (Node 3) ----------
     def node3_has_space(self):              # True if Node 3 holds fewer than K
