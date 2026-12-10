@@ -20,6 +20,7 @@ def report_metric(name, values, unit=""):
 
 results = []
 for seed in range(1,9):
-    sim = Simulation(build_nodes(), np.random.default_rng(seed))
-    sim.run(end_time = 48_000)
+    sim = Simulation(build_nodes(), np.random.default_rng(seed),
+                 warmup=12_000, measure_time=48_000)
+    sim.run()                       # run() takes no arguments now
     results.append(sim.get_results())
