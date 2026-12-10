@@ -1,5 +1,6 @@
 import numpy as np
 import heapq
+import matplotlib.pyplot as plt
 from collections import deque
 
 """INITIAL DEFINITIONS"""
@@ -70,6 +71,7 @@ class Node:
         # Initialize state variables
         self.queue = deque()
         self.busy = 0
+        self.blocked = deque()
 
         # Initialize statistical counters.
         self.num_custs_delayed = 0
@@ -87,6 +89,7 @@ class Packet:
         self.id = id
         self.t_created = t_created
         self.t_node_arrival = 0.0
+        self.t_blocked = 0.0
 
 class Simulation:
     """Define a class called Simulation"""
@@ -109,6 +112,11 @@ class Simulation:
         self.event_count = 0
         self.next_id = 0                    # packet ID counter
 
+        # Warmup / Welch's init
+        self.window_size = 500.0
+        self.window_sums = {}
+        self.window_counts = {}
+
     def schedule(self, time, event_type, node, packet):
         self.event_count += 1
         heapq.heappush(self.heap, (time, self.event_count, event_type, node, packet))
@@ -130,13 +138,40 @@ class Simulation:
     def enter(self, node, packet): ...          # packet arrives at a node: start service or queue
     def start_service(self, node, packet, delay): ...   # claim server, record delay, schedule COMPLETE
     def route(self, node, packet): ...          # decide next node (90/10, 60/40, to Node 7)
-    def sink(self, packet): ...                 # record latency, num_completed
+
+    def sink(self, packet):
+        latency = self.sim_time - packet.t_created
+        self.num_completed += 1
+        self.latencies.append(latency)
+
+        w = int(self.sim_time // self.window_size)
+        self.window_sums[w] = self.window_sums.get(w, 0.0) + latency
+        self.window_counts[w] = self.window_counts.get(w, 0) + 1
+
+    def get_time_series(self):
+        """Mean latency per window, in window order."""
+        n = max(self.window_counts) + 1
+        return [self.window_sums[w] / self.window_counts[w] if w in self.window_counts else np.nan
+                for w in range(n)]
 
     # ---------- blocking (Node 3) ----------
-    def node3_has_space(self): ...              # True if Node 3 holds fewer than K
-    def block(self, node, packet): ...          # server stays busy, packet goes to node.blocked list
-    def unblock(self): ...                      # when Node 3 frees space, release first blocked packet (FIFO)
+    def node3_has_space(self):              # True if Node 3 holds fewer than K
+        num_packets = self.nodes[2].busy + len(self.nodes[2].queue)
+        return num_packets < self.nodes[2].size
+    
+    def block(self, node, packet):           # server stays busy, packet goes to node.blocked list
+        node.blocked.append(packet)
 
+    def unblock(self):                      # when Node 3 frees space, release first blocked packet (FIFO)
+        node2 = self.nodes[1]
+        while node2.blocked and self.node3_has_space():
+            packet = node2.blocked.popleft()
+            node2.busy -= 1                        # the held server is released
+            self.enter(self.nodes[2], packet)      # packet finally enters Node 3
+            if node2.queue:                        # freed server takes the next waiting packet
+                nxt = node2.queue.popleft()
+                self.start_service(node2, nxt, self.sim_time - nxt.t_node_arrival)
+                
     # ---------- arrival rate ----------
     def arrival_rate(self, t): ...              # lambda(t) for the NHPP
     def next_arrival_time(self): ...            # thinning: draw candidates at lambda_max, accept w.p. lambda(t)/lambda_max
@@ -145,3 +180,35 @@ class Simulation:
     def update_time_avg_stats(self, new_time): ...  # add area_q, area_busy, area_system for each node
     def reset_stats(self): ...                  # zero all counters at the warm-up cutoff
     def get_results(self): ...                  # returns the dict we agreed on
+
+def welch(n_reps=8, run_length=60_000, w=5):
+    # run replications, collect one time series each
+    series = []
+    for seed in range(1, n_reps + 1):
+        sim = Simulation(build_nodes(), np.random.default_rng(seed),
+                         warmup=0, measure_time=run_length)
+        sim.run()
+        series.append(sim.get_time_series())
+
+    # trim to the same length, then average across replications, window by window
+    m = min(len(s) for s in series)
+    data = np.array([s[:m] for s in series])      # shape: (n_reps, m)
+    avg = np.nanmean(data, axis=0)                # one averaged curve
+
+    # moving average with half-width w to smooth it
+    smooth = []
+    for i in range(m):
+        lo, hi = max(0, i - w), min(m, i + w + 1)
+        smooth.append(np.mean(avg[lo:hi]))
+
+    return avg, smooth
+
+# welch stuff for later
+
+# avg, smooth = welch()
+# plt.plot(avg, alpha=0.4, label="averaged across replications")
+# plt.plot(smooth, label="moving average")
+# plt.xlabel("window (500 ms each)")
+# plt.ylabel("mean latency (ms)")
+# plt.legend()
+# plt.show()
