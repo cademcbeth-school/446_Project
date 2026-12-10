@@ -1,4 +1,5 @@
 import numpy as np
+import math
 import heapq
 from collections import deque
 
@@ -118,17 +119,60 @@ class Simulation:
 
     # ---------- main loop ----------
     def run(self): ...
-        # pop events until warmup + measure_time
-        # at t = warmup, call reset_stats()
-        # for each event: update_time_avg_stats(), advance clock, dispatch
+        end_time = self.warmup + self.measure_time
+
+        self.schedule(self.next_arrival_time(), "ARRIVAL", self.nodes[0], None)
+        if self.warmup > 0:
+            self.schedule(self.warmup, "WARMUP_END", None, None)
+
+        while self.heap:
+            time, _, event_type, node, packet = heapq.heappop(self.heap)
+            if time > end_time:
+                break
+
+            self.update_time_avg_stats(time)
+            self.sim_time = time
+
+            if event_type == "ARRIVAL":
+                self.external_arrival()
+            elif event_type == "COMPLETE":
+                self.complete(node, packet)
+            elif event_type == "WARMUP_END":
+                self.reset_stats()
+
+        self.update_time_avg_stats(end_time)
+        self.sim_time = end_time
 
     # ---------- event handlers ----------
-    def external_arrival(self): ...     # NHPP: create packet, schedule next arrival, call enter(node1)
-    def complete(self, node, packet): ...   # a server finished: route onward or block, then pull next from queue
+    def external_arrival(self):
+        packet = Packet(self.next_id, self.sim_time)
+        self.next_id += 1
+        self.schedule(self.next_arrival_time(), "ARRIVAL", self.nodes[0], None)
+        self.enter(self.nodes[0], packet)
+
+    def complete(self, node, packet):
+        node.busy -= 1
+        # Step 2 (route / sink) and Step 4 (Node 3 blocking) will plug in here
+        if node.queue:
+            nxt = node.queue.popleft()
+            delay = self.sim_time - nxt.t_node_arrival
+            self.start_service(node, nxt, delay)
 
     # ---------- packet movement ----------
-    def enter(self, node, packet): ...          # packet arrives at a node: start service or queue
-    def start_service(self, node, packet, delay): ...   # claim server, record delay, schedule COMPLETE
+    def enter(self, node, packet):
+        packet.t_node_arrival = self.sim_time
+        if node.busy < node.servers:
+            self.start_service(node, packet, 0.0)
+        else:
+            node.queue.append(packet)
+
+    def start_service(self, node, packet, delay):
+        node.busy += 1
+        node.total_of_delays += delay
+        node.num_custs_delayed += 1
+        svc = node.service_time(self.rng)
+        self.schedule(self.sim_time + svc, "COMPLETE", node, packet)
+
     def route(self, node, packet): ...          # decide next node (90/10, 60/40, to Node 7)
     def sink(self, packet): ...                 # record latency, num_completed
 
@@ -139,9 +183,28 @@ class Simulation:
 
     # ---------- arrival rate ----------
     def arrival_rate(self, t): ...              # lambda(t) for the NHPP
-    def next_arrival_time(self): ...            # thinning: draw candidates at lambda_max, accept w.p. lambda(t)/lambda_max
+    def next_arrival_time(self):
+        return self.sim_time + self.rng.exponential(1 / self.const_rate)
+
 
     # ---------- statistics ----------
-    def update_time_avg_stats(self, new_time): ...  # add area_q, area_busy, area_system for each node
-    def reset_stats(self): ...                  # zero all counters at the warm-up cutoff
-    def get_results(self): ...                  # returns the dict we agreed on
+    def update_time_avg_stats(self, new_time):
+        dt = new_time - self.sim_time
+        if dt > 0:
+            for node in self.nodes:
+                node.area_q += len(node.queue) * dt
+                node.area_busy += node.busy * dt
+
+    def reset_stats(self):
+        """Zero all statistical counters at t = warmup while keeping live state intact."""
+        for node in self.nodes:
+            node.num_custs_delayed = 0
+            node.total_of_delays = 0.0
+            node.area_q = 0.0
+            node.area_busy = 0.0
+        self.num_completed = 0
+        self.latencies = []
+        self.transfer_attempts = 0
+        self.blocked_attempts = 0
+ 
+   def get_results(self): ...                  # returns the dict we agreed on
