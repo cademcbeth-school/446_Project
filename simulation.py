@@ -90,39 +90,58 @@ class Packet:
 
 class Simulation:
     """Define a class called Simulation"""
-    def __init__(self, nodes, rng):
+    def __init__(self, nodes, rng, warmup, measure_time):
         self.nodes = nodes
         self.rng = rng
+        self.warmup = warmup                # ms of warm-up to discard
+        self.measure_time = measure_time    # 48,000 ms measured window
+
+        self.num_completed = 0
+        self.latencies = []
+        self.transfer_attempts = 0          # Node 2/6 -> Node 3 attempts
+        self.blocked_attempts = 0           # attempts that found Node 3 full
 
         # Initialize simulation clock.
         self.sim_time = 0.0
+
         # We use a heap for the FEL: makes earliest event easy / consistent to obtain
         self.heap = []
         self.event_count = 0
+        self.next_id = 0                    # packet ID counter
 
     def schedule(self, time, event_type, node, packet):
         self.event_count += 1
         heapq.heappush(self.heap, (time, self.event_count, event_type, node, packet))
 
-    # def get_results(self):
-    #     return {
-        # --- whole-system ---
-    #     "measure_time": 48000.0,          # float: length of the measured window (after warm-up)
-    #     "num_completed": 14213,           # int: packets that reached the sink in the window
-    #     "latencies": [12.4, 9.8, ...],    # list of floats: sim_time - t_created, one per completed packet
+    # ---------- event list ----------
+    def schedule(self, time, event_type, node, packet): ...
 
-        # --- per node (lists of 7) ---
-    #     "servers":            [3, 2, 4, 5, 3, 1, 4],   # ints, the s_i values
-    #     "area_busy":          [...],   # integral of (busy servers) dt
-    #     "area_q":             [...],   # integral of (number waiting in queue) dt
-    #     "area_system":        [...],   # integral of (number in node) dt: queue + in service + blocked
-    #     "num_arrivals":       [...],   # ints: packets that entered the node in the window
-    #     "num_departures":     [...],   # ints: packets that left the node in the window
-    #     "total_time_in_node": [...],   # sum of (departure time - arrival time) over departed packets
-    #     "total_of_delays":    [...],   # sum of queue waits (arrival to start of service)
-    #    "num_custs_delayed":  [...],   # ints: packets that started service
+    # ---------- main loop ----------
+    def run(self): ...
+        # pop events until warmup + measure_time
+        # at t = warmup, call reset_stats()
+        # for each event: update_time_avg_stats(), advance clock, dispatch
 
-        # --- Node 3 blocking ---
-    #     "node3_transfer_attempts": 9120,   # int: times a Node 2/6 packet tried to enter Node 3
-    #    "node3_blocked_attempts":  431,    # int: attempts that found the buffer full
-    #     }
+    # ---------- event handlers ----------
+    def external_arrival(self): ...     # NHPP: create packet, schedule next arrival, call enter(node1)
+    def complete(self, node, packet): ...   # a server finished: route onward or block, then pull next from queue
+
+    # ---------- packet movement ----------
+    def enter(self, node, packet): ...          # packet arrives at a node: start service or queue
+    def start_service(self, node, packet, delay): ...   # claim server, record delay, schedule COMPLETE
+    def route(self, node, packet): ...          # decide next node (90/10, 60/40, to Node 7)
+    def sink(self, packet): ...                 # record latency, num_completed
+
+    # ---------- blocking (Node 3) ----------
+    def node3_has_space(self): ...              # True if Node 3 holds fewer than K
+    def block(self, node, packet): ...          # server stays busy, packet goes to node.blocked list
+    def unblock(self): ...                      # when Node 3 frees space, release first blocked packet (FIFO)
+
+    # ---------- arrival rate ----------
+    def arrival_rate(self, t): ...              # lambda(t) for the NHPP
+    def next_arrival_time(self): ...            # thinning: draw candidates at lambda_max, accept w.p. lambda(t)/lambda_max
+
+    # ---------- statistics ----------
+    def update_time_avg_stats(self, new_time): ...  # add area_q, area_busy, area_system for each node
+    def reset_stats(self): ...                  # zero all counters at the warm-up cutoff
+    def get_results(self): ...                  # returns the dict we agreed on
