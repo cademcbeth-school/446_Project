@@ -82,6 +82,7 @@ if __name__ == "__main__":
     results = run_baseline()
 
     print_per_run("Baseline", results)
+    print("\n")
 
     print("=== BASELINE METRICS (N=8, 95% CI) ===")
     report_metric("1. Throughput",           [r["throughput"] for r in results],       "pkts/ms")
