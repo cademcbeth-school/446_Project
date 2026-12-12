@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 from collections import deque
 
 # ==============================================================================
-# DISTRIBUTION FUNCTIONS
+# DISTRIBUTION FUNCTIONS (Author: Cade)
 # ==============================================================================
 
 def lognormal_distribution(rng, mean, sd):
@@ -46,11 +46,11 @@ def uniform_distribution(rng, low, high):
 
 
 # ==============================================================================
-# CORE ENTITIES: NODE & PACKET
+# CORE ENTITIES: NODE & PACKET 
 # ==============================================================================
 
 class Node:
-    """Represents a processing node with s parallel servers and optional capacity K."""
+    """Represents a processing node with s parallel servers and optional capacity K. Author: Cade"""
     def __init__(self, name, servers, distribution, params, size=float('inf')):
         # Specify input parameters
         self.name = name
@@ -69,10 +69,10 @@ class Node:
         self.total_of_delays = 0.0
         self.area_q = 0.0
         self.area_busy = 0.0
-        self.area_system = 0.0         # time-integral of number in node
+        self.area_system = 0.0
         self.num_arrivals = 0
         self.num_departures = 0
-        self.total_time_in_node = 0.0  # sum of (leave time - enter time)
+        self.total_time_in_node = 0.0
 
     def service_time(self, rng):
         """Uses the node's distribution function to draw a service time (ms)."""
@@ -80,7 +80,7 @@ class Node:
 
 
 class Packet:
-    """Represents a single network packet flowing from Ingress to Sink."""
+    """Represents a single network packet flowing from Ingress to Sink. Author: Cade"""
     def __init__(self, id, t_created):
         self.id = id
         self.t_created = t_created
@@ -89,7 +89,7 @@ class Packet:
 
 
 def build_nodes(extra_cores=None):
-    """Instantiate fresh Node objects for a replication, with optional +cores overrides."""
+    """Instantiate fresh Node objects for a replication, with optional +cores overrides. Author: Cade"""
     extra = extra_cores or {}
     node1 = Node("Ingress",    3 + extra.get("Ingress", 0),    lognormal_distribution,   {"mean": 4.0, "sd": 1.2})
     node2 = Node("DPI",        2 + extra.get("DPI", 0),        exponential_distribution, {"rate": 0.5})
@@ -108,12 +108,13 @@ def build_nodes(extra_cores=None):
 class Simulation:
     """Discrete Event-Driven Simulator for a single replication of the 7-node network."""
     def __init__(self, nodes, rng, warmup, measure_time):
+        # Specify input parameters. Author: Cade
         self.nodes = nodes
         self.warmup = warmup                # ms of warm-up to discard
         self.measure_time = measure_time    # 48,000 ms measured window
         self.lambda_max = 0.75
 
-        # Keep self.rng AND set up dedicated CRN streams when given an int seed
+        # Keep self.rng AND set up dedicated CRN streams when given an int seed. Author: Owen
         if isinstance(rng, (int, np.integer)):
             self.rng = np.random.default_rng(int(rng))
             ss = np.random.SeedSequence(int(rng))
@@ -139,23 +140,23 @@ class Simulation:
         self.transfer_attempts = 0          # Node 2 -> Node 3 attempts
         self.blocked_attempts = 0           # attempts that found Node 3 full
 
-        # Initialize simulation clock & Future Event List (min-heap)
+        # Initialize simulation clock & Future Event List (min-heap). Author: Cade
         self.sim_time = 0.0
         self.heap = []
         self.event_count = 0
         self.next_id = 0                    # packet ID counter
 
-        # Warm-up / Welch's method time-series buckets
+        # Warm-up / Welch's method time-series buckets. Author: Owen
         self.window_size = 500.0
         self.window_sums = {}
         self.window_counts = {}
 
     def schedule(self, time, event_type, node, packet):
-        """Push a future event onto the min-heap with a unique tie-breaker."""
+        """Push a future event onto the min-heap with a unique tie-breaker. Author: Cade"""
         self.event_count += 1
         heapq.heappush(self.heap, (time, self.event_count, event_type, node, packet))
 
-    # ---------- main loop ----------
+    # ---------- main loop (Author: Owen) ---------- 
     def run(self):
         """Advance the clock event-by-event until warmup + measure_time."""
         end_time = self.warmup + self.measure_time
@@ -184,19 +185,19 @@ class Simulation:
 
     # ---------- event handlers ----------
     def external_arrival(self):
-        """Create a packet at Node 1 and schedule the next NHPP arrival."""
+        """Create a packet at Node 1 and schedule the next NHPP arrival. Author: Owen"""
         packet = Packet(self.next_id, self.sim_time)
         self.next_id += 1
         self.schedule(self.next_arrival_time(), "ARRIVAL", self.nodes[0], None)
         self.enter(self.nodes[0], packet)
 
     def depart(self, node, packet):
-        """Record departure count and total sojourn time (including any blocking)."""
+        """Record departure count and total sojourn time (including any blocking). Author: Cade"""
         node.num_departures += 1
         node.total_time_in_node += self.sim_time - packet.t_node_arrival
 
     def complete(self, node, packet):
-        """Handle service completion, Node 3 backpressure blocking, and downstream routing."""
+        """Handle service completion, Node 3 backpressure blocking, and downstream routing. Author: Owen"""
         dest = self.route(node, packet)
 
         # Node 2 -> Node 3 transfer: check for space BEFORE freeing the server
@@ -228,7 +229,7 @@ class Simulation:
 
     # ---------- packet movement ----------
     def enter(self, node, packet):
-        """Process a packet entering a node: start service if a server is free, else queue."""
+        """Process a packet entering a node: start service if a server is free, else queue. Author: Cade"""
         node.num_arrivals += 1
         packet.t_node_arrival = self.sim_time
         if node.busy < node.servers:
@@ -237,7 +238,7 @@ class Simulation:
             node.queue.append(packet)
 
     def start_service(self, node, packet, delay):
-        """Assign a free server to packet and schedule its COMPLETE event."""
+        """Assign a free server to packet and schedule its COMPLETE event. Author: Owen"""
         node.busy += 1
         node.total_of_delays += delay
         node.num_custs_delayed += 1
@@ -245,7 +246,7 @@ class Simulation:
         self.schedule(self.sim_time + svc, "COMPLETE", node, packet)
 
     def route(self, node, packet):
-        """Return the next Node for a finished packet, or None for Node 8 (Sink)."""
+        """Return the next Node for a finished packet, or None for Node 8 (Sink). Author: Owen"""
         if node.name == "Ingress":
             return self.nodes[1]  # 100% -> Node 2 (DPI)
 
@@ -266,7 +267,7 @@ class Simulation:
         raise ValueError(f"Unknown node: {node.name}")
 
     def sink(self, packet):
-        """Record completed packet latency and Welch time-series window stats."""
+        """Record completed packet latency and Welch time-series window stats. Author: Cade"""
         latency = self.sim_time - packet.t_created
         self.num_completed += 1
         self.latencies.append(latency)
@@ -276,14 +277,14 @@ class Simulation:
         self.window_counts[w] = self.window_counts.get(w, 0) + 1
 
     def get_time_series(self):
-        """Mean latency per window, in window order (for Welch's Method)."""
+        """Mean latency per window, in window order (for Welch's Method). Author: Cade"""
         n = max(self.window_counts) + 1
         return [
             self.window_sums[w] / self.window_counts[w] if w in self.window_counts else np.nan
             for w in range(n)
         ]
 
-    # ---------- blocking (Node 3) ----------
+    # ---------- blocking (Node 3) (Author: Cade) ----------
     def node3_has_space(self):
         """Return True if Node 3 holds fewer than K packets (in service + queued)."""
         num_packets = self.nodes[2].busy + len(self.nodes[2].queue)
@@ -305,7 +306,7 @@ class Simulation:
                 nxt = node2.queue.popleft()
                 self.start_service(node2, nxt, self.sim_time - nxt.t_node_arrival)
 
-    # ---------- arrival rate (NHPP) ----------
+    # ---------- arrival rate (NHPP) (Author: Owen) ----------
     def arrival_rate(self, t):
         """Time-varying arrival rate lambda(t) in packets/ms (12s peak/off-peak cycle)."""
         return 0.55 + 0.15 * math.sin(2 * math.pi * t / 12_000)
@@ -323,7 +324,7 @@ class Simulation:
 
     # ---------- statistics ----------
     def update_time_avg_stats(self, new_time):
-        """Accumulate time-weighted integrals BEFORE advancing clock or changing state."""
+        """Accumulate time-weighted integrals BEFORE advancing clock or changing state. Author: Owen"""
         dt = new_time - self.sim_time
         if dt > 0:
             for node in self.nodes:
@@ -332,7 +333,7 @@ class Simulation:
                 node.area_system += (len(node.queue) + node.busy) * dt
 
     def reset_stats(self):
-        """Zero all statistical counters at t = warmup while keeping live state intact."""
+        """Zero all statistical counters at t = warmup while keeping live state intact. Author: Owen"""
         for node in self.nodes:
             node.num_custs_delayed = 0
             node.total_of_delays = 0.0
@@ -348,7 +349,7 @@ class Simulation:
         self.blocked_attempts = 0
 
     def get_results(self):
-        """Return dictionary of single-run metrics for multi-replication analysis."""
+        """Return dictionary of single-run metrics for multi-replication analysis. Author: Cade"""
         T = self.measure_time
         util, L, lam, W, lam_W = [], [], [], [], []
 
@@ -394,7 +395,7 @@ class Simulation:
 # ==============================================================================
 
 def welch(n_reps=8, run_length=60_000, w=5):
-    """Run pilot replications with warmup=0 and return raw + smoothed latency curves."""
+    """Run pilot replications with warmup=0 and return raw + smoothed latency curves. Author: Cade"""
     series = []
     for seed in range(1, n_reps + 1):
         sim = Simulation(build_nodes(), seed, warmup=0, measure_time=run_length)
@@ -415,7 +416,7 @@ def welch(n_reps=8, run_length=60_000, w=5):
     return avg, smooth
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":        # Both Owen and Cade
     nodes = build_nodes()
     sim = Simulation(nodes, 42, warmup=12_000, measure_time=48_000)
     sim.run()
