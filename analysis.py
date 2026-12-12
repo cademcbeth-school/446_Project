@@ -16,7 +16,7 @@ SCENARIOS = {
 
 # 2. EXISTING HELPERS
 def confidence_interval(values):
-    """Calculate mean, 95% CI half-width, lower bound, and upper bound."""
+    """Calculate mean, 95% CI half-width, lower bound, and upper bound. Author: Cade"""
     values = np.array(values, dtype=float)
     n = len(values)
     mean = np.mean(values)
@@ -24,11 +24,22 @@ def confidence_interval(values):
     return mean, half, mean - half, mean + half
 
 def report_metric(name, values, unit=""):
+    """Takes values from confidence_interval and formats for clean Confidence Interval stats. Author: Cade"""
     mean, half, low, high = confidence_interval(values)
     suffix = f" {unit}" if unit else ""
     print(f"{name:<28} {mean:.4f} ± {half:.4f}{suffix}  (95% CI: [{low:.4f}, {high:.4f}])")
 
+def print_per_run(title, results):
+    """Gathers and prints statistics for individual runs. Author: Cade"""
+    print(f"\n=== PER-RUN: {title} ===")
+    print(f"{'Seed':<6} {'Thru':>8} {'MeanLat':>9} {'P99':>8} {'AvgUtil':>9} {'Lq3':>8} {'BlockP':>8}")
+    for seed, r in enumerate(results, start=1):
+        print(f"{seed:<6} {r['throughput']:>8.4f} {r['mean_latency']:>9.2f} "
+              f"{r['p99_latency']:>8.2f} {r['avg_util']:>9.4f} "
+              f"{r['lq_node3']:>8.4f} {r['block_prob_node3']:>8.4f}")
+
 def run_baseline(n_reps=8, warmup=12_000, measure_time=48_000):
+    """Run N=8 replications of baseline test (no extra cores). Author: Owen"""
     results = []
     for seed in range(1, n_reps + 1):
         # Pass integer `seed` (not np.random.default_rng(seed)) to enable CRN streams
@@ -39,7 +50,7 @@ def run_baseline(n_reps=8, warmup=12_000, measure_time=48_000):
 
 # 3. NEW PART 3 HELPERS (right after run_baseline)
 def run_scenario(extra_cores, n_reps=8, warmup=12_000, measure_time=48_000):
-    """Run N=8 replications using integer seeds 1..8 so all scenarios share CRN streams."""
+    """Run N=8 replications using integer seeds 1..8 so all scenarios share CRN streams. Author: Owen"""
     results = []
     for seed in range(1, n_reps + 1):
         sim = Simulation(build_nodes(extra_cores), seed, warmup=warmup, measure_time=measure_time)
@@ -48,7 +59,7 @@ def run_scenario(extra_cores, n_reps=8, warmup=12_000, measure_time=48_000):
     return results
 
 def paired_t_comparison(proposed_vals, alt_vals, label):
-    """CRN paired t-test: D_r = Y_{r, Proposed} - Y_{r, Alt} (df = N - 1 = 7)."""
+    """CRN paired t-test: D_r = Y_{r, Proposed} - Y_{r, Alt} (df = N - 1 = 7). Author: Owen"""
     d = np.array(proposed_vals) - np.array(alt_vals)
     n = len(d)
     d_bar = np.mean(d)
@@ -70,6 +81,8 @@ def paired_t_comparison(proposed_vals, alt_vals, label):
 if __name__ == "__main__":
     results = run_baseline()
 
+    print_per_run("Baseline", results)
+
     print("=== BASELINE METRICS (N=8, 95% CI) ===")
     report_metric("1. Throughput",           [r["throughput"] for r in results],       "pkts/ms")
     report_metric("2a. Mean E2E Latency",    [r["mean_latency"] for r in results],     "ms")
@@ -82,7 +95,7 @@ if __name__ == "__main__":
     for i, name in enumerate(NODE_NAMES):
         report_metric(f"  {name}", [r["node_util"][i] for r in results])
 
-    print("\n=== 5. LITTLE'S LAW VERIFICATION (L vs. lam*W, 95% CI) ===")
+    print("\n=== 5. LITTLE'S LAW VERIFICATION (L vs. lam*W, 95% CI) ===") # Author: Owen
     print(f"{'Node':<12} {'L (95% CI)':<26} {'lam*W (95% CI)':<26} {'% Diff':>8}")
     for i, name in enumerate(NODE_NAMES):
         L_m, L_h, _, _ = confidence_interval([r["little_L"][i] for r in results])
@@ -91,6 +104,7 @@ if __name__ == "__main__":
         print(f"{name:<12} {L_m:.4f} ± {L_h:.4f}          {lw_m:.4f} ± {lw_h:.4f}          {pct:>7.2f}%")
 
     # --- PART 3 STARTS HERE ---
+    # Author: Owen
     print("\n=== PART 3: CAPACITY PLANNING (+2 CORES, CRN, P99 LATENCY) ===")
     p99_map = {"Baseline": [r["p99_latency"] for r in results]}
     report_metric("Baseline", p99_map["Baseline"], "ms")
@@ -105,6 +119,7 @@ if __name__ == "__main__":
     for alt_name in ["Alt 1 (+2 Ingress)", "Alt 2 (+1 Ing, +1 ClB)", "Alt 3 (+1 Ing, +1 DPI)"]:
         paired_t_comparison(prop_p99, p99_map[alt_name], alt_name)
 
+    # Produces boxplot comparison for Pt. 3. Author Owen
     plt.figure(figsize=(9, 4.5))
     plt.boxplot(list(p99_map.values()), tick_labels=list(p99_map.keys()))
     plt.ylabel("99th Percentile E2E Latency (ms)")
